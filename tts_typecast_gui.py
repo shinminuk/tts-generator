@@ -536,6 +536,9 @@ class ProviderPanel:
         search_entry.pack(side="left")
         search_entry.bind("<Return>", lambda e: self.refresh_voice_list())
         self.search_var.trace_add("write", self._on_search_change)
+        # 한글 IME 조합 중에는 StringVar의 write 이벤트가 바로 발생하지 않을 수 있어,
+        # 키를 뗄 때마다도 한 번 더 걸어 확실히 갱신되게 한다.
+        search_entry.bind("<KeyRelease>", self._on_search_change)
         ctk.CTkButton(
             search_wrap, text="🔍", command=self.refresh_voice_list, width=30, height=26,
             fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color="#06130a",
