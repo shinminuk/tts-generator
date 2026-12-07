@@ -467,6 +467,7 @@ class ProviderPanel:
         self.favorite_ids = set(FAVORITES.get(provider.key, []))
         self.favorites_only = False
         self.fav_filter_btn = None
+        self._search_after_id = None
         self.manual_voices = [dict(v, manual=True) for v in MANUAL_VOICES.get(provider.key, [])]
 
         self.page = ctk.CTkScrollableFrame(
@@ -534,7 +535,7 @@ class ProviderPanel:
         )
         search_entry.pack(side="left")
         search_entry.bind("<Return>", lambda e: self.refresh_voice_list())
-        self.search_var.trace_add("write", lambda *a: self.refresh_voice_list())
+        self.search_var.trace_add("write", self._on_search_change)
         ctk.CTkButton(
             search_wrap, text="🔍", command=self.refresh_voice_list, width=30, height=26,
             fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color="#06130a",
@@ -797,7 +798,15 @@ class ProviderPanel:
         save_manual_voices(MANUAL_VOICES)
         self.refresh_voice_list()
 
+    def _on_search_change(self, *args):
+        # 키 입력마다 목록 전체를 다시 그리면 렉이 생기므로, 타이핑이 잠깐
+        # 멈췄을 때 한 번만 갱신한다.
+        if self._search_after_id:
+            self.page.after_cancel(self._search_after_id)
+        self._search_after_id = self.page.after(150, self.refresh_voice_list)
+
     def refresh_voice_list(self):
+        self._search_after_id = None
         search = self.search_var.get().strip().lower()
         result = []
         for v in self.voices:
