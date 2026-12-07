@@ -170,6 +170,8 @@ CATEGORIES = [
 ]
 
 MAX_LIST_ROWS = 150
+
+CHO_LIST = list("ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ")
 VOICE_ROW_HEIGHT = 28
 VOICE_LIST_VISIBLE_ROWS = 6
 
@@ -534,10 +536,12 @@ class ProviderPanel:
             border_width=0, corner_radius=10, font=f(8),
         )
         search_entry.pack(side="left")
+        self.search_entry = search_entry
         search_entry.bind("<Return>", lambda e: self.refresh_voice_list())
         self.search_var.trace_add("write", self._on_search_change)
-        # 한글 IME 조합 중에는 StringVar의 write 이벤트가 바로 발생하지 않을 수 있어,
-        # 키를 뗄 때마다도 한 번 더 걸어 확실히 갱신되게 한다.
+        # 한글 IME 조합 중인 글자는 Tk 위젯 버퍼에 전혀 반영되지 않고 윈도우
+        # IME가 화면 위에만 그려주므로, 키를 뗄 때마다 조합 중인 글자를 강제로
+        # 확정시켜서 검색에 바로 반영되게 한다.
         search_entry.bind("<KeyRelease>", self._on_search_change)
         ctk.CTkButton(
             search_wrap, text="🔍", command=self.refresh_voice_list, width=30, height=26,
@@ -606,6 +610,23 @@ class ProviderPanel:
             corner_radius=10, border_width=0, font=f(9),
         )
         self.text_box.pack(fill="both", expand=True)
+        # 텍스트 입력창에 포커스가 올 때마다 한/영 입력 상태를 한글로 강제 전환한다.
+        self.text_box.bind("<FocusIn>", lambda e: self._set_ime_korean(self.text_box), add="+")
+        self.page.after(200, lambda: self._set_ime_korean(self.text_box))
+
+    def _set_ime_korean(self, widget):
+        try:
+            inner = getattr(widget, "_textbox", getattr(widget, "_entry", widget))
+            hwnd = inner.winfo_id()
+            imm32 = ctypes.windll.imm32
+            himc = imm32.ImmGetContext(hwnd)
+            if himc:
+                IME_CMODE_HANGUL = 0x0001
+                imm32.ImmSetOpenStatus(himc, True)
+                imm32.ImmSetConversionStatus(himc, IME_CMODE_HANGUL, 0)
+                imm32.ImmReleaseContext(hwnd, himc)
+        except Exception:
+            pass
 
     def _build_settings(self, parent):
         self.smart_emotion_var = None
@@ -806,18 +827,74 @@ class ProviderPanel:
         # 멈췄을 때 한 번만 갱신한다.
         if self._search_after_id:
             self.page.after_cancel(self._search_after_id)
-        self._search_after_id = self.page.after(150, self.refresh_voice_list)
+        self._search_after_id = self.page.after(30, self.refresh_voice_list)
+
+    def _get_ime_composing_text(self, widget):
+        # 한글 IME로 아직 조합 중(받침이 더 붙을 수도 있는 상태)인 글자는
+        # 위젯의 실제 텍스트에는 반영되지 않고 화면에만 그려진다. 조합을
+        # 끝내지 않은 채로 그 글자만 엿봐서 검색어에 바로 반영되게 한다.
+        try:
+            entry = getattr(widget, "_entry", widget)
+            hwnd = entry.winfo_id()
+            imm32 = ctypes.windll.imm32
+            GCS_COMPSTR = 0x0008
+            himc = imm32.ImmGetContext(hwnd)
+            if not himc:
+                return ""
+            try:
+                size = imm32.ImmGetCompositionStringW(himc, GCS_COMPSTR, None, 0)
+                if size <= 0:
+                    return ""
+                buf = ctypes.create_unicode_buffer(size // 2 + 1)
+                imm32.ImmGetCompositionStringW(himc, GCS_COMPSTR, buf, size)
+                return buf.value
+            finally:
+                imm32.ImmReleaseContext(hwnd, himc)
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _name_matches_query(name, query_chars, last_incomplete):
+        # 이름 맨 앞에서부터 글자 단위로 비교한다(부분 문자열이 아니라 접두 매칭).
+        # 마지막 글자가 아직 조합 중인 낱자라면 그 위치는 초성만 맞으면 된다.
+        head = query_chars[:-1] if last_incomplete else query_chars
+        if len(name) < len(head) + (1 if last_incomplete else 0):
+            return False
+        for i, ch in enumerate(head):
+            if name[i] != ch:
+                return False
+        if last_incomplete:
+            code = ord(name[len(head)]) - 0xAC00
+            if not (0 <= code <= 11171):
+                return False
+            cho = CHO_LIST[code // (21 * 28)]
+            if cho != query_chars[-1]:
+                return False
+        return True
 
     def refresh_voice_list(self):
         self._search_after_id = None
-        search = self.search_var.get().strip().lower()
+        composing = self._get_ime_composing_text(self.search_entry)
+        committed = self.search_var.get().strip()
+        query_chars = list(committed)
+        last_incomplete = False
+        if composing:
+            # 낱자(자음/모음)만 조합 중이면 아직 완성된 글자가 아니므로, 초성만으로
+            # 그 글자 위치를 비교한다(예: "현ㅇ" -> 두 번째 글자 초성이 "ㅇ"인 이름).
+            if all(0x3131 <= ord(ch) <= 0x318E for ch in composing):
+                query_chars.append(composing[0])
+                last_incomplete = True
+            else:
+                query_chars.append(composing)
         result = []
         for v in self.voices:
             if self.provider.has_categories and self.active_category:
                 age, gender = self.active_category
                 if v.get("age") != age or v.get("gender") != gender:
                     continue
-            if search and search not in v["label"].lower():
+            if query_chars and not self._name_matches_query(
+                v.get("name") or v["label"], query_chars, last_incomplete
+            ):
                 continue
             if self.favorites_only and v["id"] not in self.favorite_ids:
                 continue
